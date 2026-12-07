@@ -1,6 +1,6 @@
 //! The motion guide a native shader pack with `[motion]` reads at `MOTION_BINDING`
 //! (`horizon_shader_api::stages`, #16011): frame generation's object-motion pass, with what has
-//! no last frame marked `w = 1`, and at depth 0 the sky's motion from the unposed view.
+//! no last frame marked `w = 1`, and at depth 0 the sky's motion from the posed view.
 
 use glam::{DVec3, Mat4};
 
@@ -31,7 +31,8 @@ pub(super) struct GuideFrame<'a> {
     pub jittered: Mat4,
     pub view_proj: Mat4,
     pub camera: DVec3,
-    /// The sky's: the view without the bob or the spin, as the pack's sky is drawn.
+    /// The sky's: the view with the bob and the spin and without the jitter, as the pack's
+    /// sky rays are (`horizon_view_direction` reads `frame.projection_inverse`, posed).
     pub sky_view_proj: Mat4,
 }
 

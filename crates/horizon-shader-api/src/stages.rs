@@ -2297,8 +2297,9 @@ pub const POST_HAND_MASK_BINDING: u32 = 64;
 
 /// The motion guide's declarations, at `MOTION_BINDING`. The raw texture holds the engine's
 /// objects (`frame_gen/motion.wgsl`): z 1 a matched one with xy its delta, w 1 one with nothing
-/// to match. At depth 0 the engine writes the sky's camera motion from its unposed view (no bob
-/// or spin, as the sky is drawn): xy the delta, w 1 behind last frame's view. `motion_at` adds
+/// to match. At depth 0 the engine writes the sky's camera motion from its view as the sky is drawn
+/// (with the bob and the spin, `globals.inverse_view`; no jitter): xy the delta, w 1 behind last
+/// frame's view. `motion_at` adds
 /// the camera's motion for the rest.
 const MOTION: &str = "\
 // The engine's objects' motion this frame (read it through `motion_at`).

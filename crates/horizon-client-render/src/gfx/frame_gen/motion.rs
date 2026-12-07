@@ -569,7 +569,7 @@ mod tests {
     }
 
     /// The `[motion]` guide's sky (`gfx::motion_guide`): where the depth is 0, a turn of the
-    /// unposed view writes where each pixel's ray was last frame, as the CPU projects it; the
+    /// view writes where each pixel's ray was last frame, as the CPU projects it; the
     /// first frame writes no motion, and a ray behind last frame's view writes `w = 1`.
     #[test]
     fn the_motion_guide_writes_the_sky_s_turn() {

@@ -15880,7 +15880,7 @@ impl Renderer {
                     jittered,
                     view_proj,
                     camera: frame.camera,
-                    sky_view_proj: views.primary().view_proj(Mat4::IDENTITY),
+                    sky_view_proj: views.primary().view_proj(pose),
                 },
             )),
             _ => None,
