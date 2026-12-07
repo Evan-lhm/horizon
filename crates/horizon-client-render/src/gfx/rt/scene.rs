@@ -139,6 +139,8 @@ impl Renderer {
         // The arenas' looks follow before the next frame (`follow_terrain_looks`).
         self.external = pack;
         self.executor = capabilities;
+        // A new pack's guide starts with no last frame.
+        self.motion_guide = None;
         self.pack_metadata = None;
         None
     }
