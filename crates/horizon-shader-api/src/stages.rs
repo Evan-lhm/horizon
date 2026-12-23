@@ -2327,7 +2327,7 @@ fn motion_at(texel: vec2<i32>) -> MotionData {
         return MotionData(object.xy, MOTION_OBJECT);
     }
     let depth = textureLoad(scene_depth, t, 0);
-    // The sky, drawn without the view bob: the engine wrote its motion, w 1 behind last frame's view.
+    // The sky has no depth: the engine wrote its motion, w 1 behind last frame's view.
     if depth == 0.0 {
         if object.w > 0.5 {
             return MotionData(vec2<f32>(0.0), MOTION_NO_HISTORY);
