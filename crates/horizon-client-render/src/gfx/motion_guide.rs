@@ -76,6 +76,13 @@ impl MotionGuide {
         }
     }
 
+    /// The next frame has no last one: the sky and every entity write `w = 1`,
+    /// as TAA starts again (`WorldPost::forget_history`).
+    pub(super) fn forget(&mut self) {
+        self.previous = None;
+        self.objects.reset();
+    }
+
     /// This frame's entity vertices (relative to `camera`) and their spans
     /// (`Frame::entity_motion`), matched to last frame's.
     pub(super) fn track(
@@ -97,6 +104,12 @@ impl MotionGuide {
         f: &GuideFrame<'_>,
     ) -> wgpu::TextureView {
         let current = f.view_proj.as_dmat4();
+        let cut = self
+            .previous
+            .is_some_and(|(_, pc, _)| super::world_post::camera_cut(pc, f.camera));
+        if cut {
+            self.forget();
+        }
         let (previous, sky_previous) = match self.previous {
             Some((p, pc, sky)) => (
                 super::world_post::reprojection(p.as_dmat4(), pc, current, f.camera).as_mat4()

@@ -809,6 +809,7 @@ mod native_material;
 mod native_pack;
 mod native_pack_async;
 pub use native_pack_async::{NativePackData, NativePackOutcome};
+mod motion_field;
 mod motion_guide;
 mod native_post;
 use crate::render_slots as native_render;
@@ -6342,6 +6343,7 @@ impl Renderer {
         self.static_entity_pool.clear();
         // Its last frame may be this one, never shown, and its target one that failed to be made.
         self.motion_guide = None;
+        self.world_post.drop_motion();
         self.given_up += 1;
         if self.given_up >= GIVEN_UP_LIMIT {
             panic!(
@@ -8497,7 +8499,7 @@ impl Renderer {
             // The ray scene's entity BLAS is built from the CPU-posed vertices.
             && !self.traces_entities()
             // So is the motion guide's entities' motion (#16011, until it matches posed ones).
-            && !self.executor.is_some_and(|c| c.motion)
+            && !self.draws_motion_guide()
             && entity_skin::poses(
                 self.frame_gen.on,
                 (self.pack_post.as_ref())
@@ -8529,6 +8531,12 @@ impl Renderer {
     pub fn stage_particle_quads(&mut self, quads: &mut ParticleQuads) {
         std::mem::swap(&mut self.particle_quads, quads);
         quads.clear();
+    }
+
+    /// Whether the motion guide is drawn: for a `[motion]` pack's post passes, or for an
+    /// upscaler that reads per-pixel motion (`Post::upscaler_wants_motion`).
+    fn draws_motion_guide(&self) -> bool {
+        self.executor.is_some_and(|c| c.motion) || self.world_post.upscaler_wants_motion()
     }
 
     /// Whether the layers tagged `OIT_ENTITY` (the eyes render type's, horse
@@ -9354,6 +9362,9 @@ impl Renderer {
         if frame.gui_only && !self.gui_only {
             self.world_post.reset_temporal_sequence();
             self.reset_shader_pack_history();
+            if let Some(guide) = &mut self.motion_guide {
+                guide.forget();
+            }
         }
         self.gui_only = frame.gui_only;
         // World frames alone follow the shader pack: the game loads the picked one
@@ -11772,7 +11783,7 @@ impl Renderer {
                 frame.camera,
             );
         }
-        if !frame.title && self.executor.is_some_and(|c| c.motion) {
+        if !frame.title && self.draws_motion_guide() {
             let atlas = &self.entity_atlas;
             let device = &self.device;
             (self
@@ -14997,9 +15008,11 @@ impl Renderer {
                 });
             }
         }
-        // The `[motion]` pack's guide, at the world's size, before its post passes read it.
+        // The `[motion]` pack's guide, at the world's size, before its post passes read it,
+        // and the upscaler's per-pixel motion from it.
+        let upscale_motion = self.world_post.upscaler_wants_motion();
         let motion_view = match (&scaled, &mut self.motion_guide) {
-            (Some((_, depth)), Some(guide)) if native_post => Some(guide.draw(
+            (Some((_, depth)), Some(guide)) if native_post || upscale_motion => Some(guide.draw(
                 &self.device,
                 &self.queue,
                 &mut encoder,
@@ -15014,6 +15027,9 @@ impl Renderer {
             )),
             _ => None,
         };
+        if upscale_motion && let Some(guide) = &motion_view {
+            (self.world_post).resolve_motion(&self.device, &self.queue, &mut encoder, guide);
+        }
         if let Some((color, depth)) = &scaled
             && pack_post
             && let Some((dimension, Some(mut post))) = self.pack_post.take()
