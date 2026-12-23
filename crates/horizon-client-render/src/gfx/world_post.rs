@@ -97,7 +97,7 @@ pub(super) struct UpscaleFrame<'a> {
     /// Frames jittered so far.
     pub index: u32,
     /// Per-pixel motion at `render_size` (`motion_field`): xy the top-left UV each surface had
-    /// last frame less the one it has now, without the jitter (the sky's from the jittered pixel
+    /// last frame less the one it has now, without the jitter (the sky's from the pixel's
     /// centre, a sub-pixel error while the view turns); z 1 on an entity; w 1 where nothing
     /// matches last frame. Only for a hooked `native_upscale`: TAA reads `reproject` alone.
     pub motion_field: Option<&'a wgpu::TextureView>,
@@ -1141,8 +1141,10 @@ impl Post {
         self.taa_on && crate::render_slots::upscale::is_installed()
     }
 
-    /// A frame was given up: its motion target may be one that failed to be made.
+    /// A frame was given up: its motion target may be one that failed to be made, and what it
+    /// wrote to the history (TAA's or a hooked upscaler's) never ran, so the next one starts again.
     pub(super) fn drop_motion(&mut self) {
+        self.forget_history();
         self.motion = None;
         self.motion_field = None;
     }
@@ -1599,6 +1601,11 @@ mod tests {
             );
             assert_eq!(post.taa_this_frame.jitter[2], reset, "camera at {camera}");
         }
+        // A frame given up wrote no history.
+        post.drop_motion();
+        let camera = DVec3::new(1001.0, 0.0, 0.0);
+        post.jitter([32, 32], true, false, Mat4::IDENTITY, camera, None);
+        assert_eq!(post.taa_this_frame.jitter[2], 1.0, "after a frame given up");
         eprintln!(
             "TAA baked-light GPU checked gain, all settings, a pack's display and the first frame after a pack"
         );

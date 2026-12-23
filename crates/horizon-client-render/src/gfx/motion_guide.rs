@@ -15,7 +15,7 @@ struct SkyParams {
 }
 
 pub(super) struct MotionGuide {
-    objects: ObjectMotion,
+    pub(super) objects: ObjectMotion,
     sky: wgpu::RenderPipeline,
     params: wgpu::Buffer,
     /// Last frame's unjittered view projection and camera, and its sky projection.
@@ -84,18 +84,24 @@ impl MotionGuide {
     }
 
     /// This frame's entity vertices (relative to `camera`) and their spans
-    /// (`Frame::entity_motion`), matched to last frame's.
+    /// (`Frame::entity_motion`), matched to last frame's; a camera cut leaves none to match.
     pub(super) fn track(
         &mut self,
         entities: &[crate::mesher::Vertex],
         spans: &[(u32, u64)],
         camera: DVec3,
     ) {
+        let cut = self
+            .previous
+            .is_some_and(|(_, last, _)| super::world_post::camera_cut(last, camera));
+        if cut {
+            self.forget();
+        }
         self.objects.track(entities, spans, camera);
     }
 
     /// Draws the guide at the world's size: the tracked entities where the depth shows them,
-    /// then the sky's motion where the depth is 0.
+    /// then the sky's motion where the depth is 0. Call `track` first, with the same camera.
     pub(super) fn draw(
         &mut self,
         device: &wgpu::Device,
@@ -104,12 +110,6 @@ impl MotionGuide {
         f: &GuideFrame<'_>,
     ) -> wgpu::TextureView {
         let current = f.view_proj.as_dmat4();
-        let cut = self
-            .previous
-            .is_some_and(|(_, pc, _)| super::world_post::camera_cut(pc, f.camera));
-        if cut {
-            self.forget();
-        }
         let (previous, sky_previous) = match self.previous {
             Some((p, pc, sky)) => (
                 super::world_post::reprojection(p.as_dmat4(), pc, current, f.camera).as_mat4()

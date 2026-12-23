@@ -653,6 +653,28 @@ mod tests {
             behind.iter().all(|t| t[3] == 1.0),
             "behind last frame's view"
         );
+        // A camera cut: an entity that stayed in place has no last frame on the cut frame, and
+        // that frame is the last one of the next.
+        let mut new = |x: f64| -> bool {
+            let camera = DVec3::new(x, 0.0, 0.0);
+            let entity = quad(-x as f32, 0.0);
+            guide.track(&entity, &[(0, 7)], camera);
+            let mut encoder = device.create_command_encoder(&Default::default());
+            let frame = GuideFrame {
+                depth: &sky,
+                size,
+                jittered: projection,
+                view_proj: projection,
+                camera,
+                sky_view_proj: projection,
+            };
+            guide.draw(&device, &queue, &mut encoder, &frame);
+            queue.submit([encoder.finish()]);
+            assert_eq!(guide.objects.staged.len(), 6);
+            guide.objects.staged.iter().all(|v| v.flags & NEW != 0)
+        };
+        let seen = [0.0, 0.5, 9.5, 9.5].map(&mut new);
+        assert_eq!(seen, [true, false, true, false]);
     }
     /// The upscaler's motion field (`gfx::motion_field`): the guide's vector on an entity and
     /// where nothing matches last frame, the camera's from the depth, less the jitter,
