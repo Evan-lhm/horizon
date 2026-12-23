@@ -4,8 +4,8 @@ Generated from `crates/horizon-shader-api` (`HORIZON_WRITE_DOCS=1 cargo test -p 
 rewrites it; the test fails when it drifts). The API's design and pack format: [shaders.md](shaders.md).
 
 **Preview** ([stability.md](stability.md)), final: `horizon-shader check` takes 0.2 packs, the registry lists them and
-the game draws them. The game alone refuses two keys for now, which a later Horizon draws: `[frame] primaries =
-"bt2020"` and `[motion]`. What this page says stays; a change that breaks a 0.2 pack only comes with a new line
+the game draws them. The game alone refuses one key for now, which a later Horizon draws: `[frame] primaries =
+"bt2020"`. What this page says stays; a change that breaks a 0.2 pack only comes with a new line
 (0.3), after a deprecation.
 The design: [hdr-linear-light.md](../design/hdr-linear-light.md).
 
@@ -769,7 +769,7 @@ other stage does. The game draws it for a native pack's post passes; until it ma
 a pack with `[motion]` has its entities posed on the CPU.
 
 - `var scene_motion: texture_2d<f32>` (binding 14): the engine's objects (z 1 matched, xy the delta; w 1
-  nothing to match), and at depth 0 the sky's motion (xy; w 1 behind last frame's view). Read it through `motion_at`.
+  nothing to match), and at depth 0 the sky's motion (xy; w 1 behind last frame's view or without a last frame). Read it through `motion_at`.
 - `fn motion_at(texel: vec2<i32>) -> MotionData`: the motion at a pixel of the world's picture, as `scene_depth` holds it.
 - `struct MotionData { delta: vec2<f32>, kind: u32 }`. `delta` is where the surface was last frame less where it is
   now, in top-left UV of the world's picture (`frame.resolution`): `uv + delta` is its place in last frame's picture.

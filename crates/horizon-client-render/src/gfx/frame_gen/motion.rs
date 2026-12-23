@@ -569,8 +569,8 @@ mod tests {
     }
 
     /// The `[motion]` guide's sky (`gfx::motion_guide`): where the depth is 0, a turn of the
-    /// view writes where each pixel's ray was last frame, as the CPU projects it; the
-    /// first frame writes no motion, and a ray behind last frame's view writes `w = 1`.
+    /// view writes where each pixel's ray was last frame, as the CPU projects it, whatever the
+    /// bob's translation; the first frame and a ray behind last frame's view write `w = 1`.
     #[test]
     fn the_motion_guide_writes_the_sky_s_turn() {
         use super::super::super::motion_guide::{GuideFrame, MotionGuide};
@@ -595,7 +595,9 @@ mod tests {
         let mut guide = MotionGuide::new(&device, &atlas);
         let projection = Mat4::perspective_infinite_reverse_rh(1.2, 2.0, 0.05);
         let mut draw = |turn: f32| -> Vec<[f32; 4]> {
-            let sky_view_proj = projection * Mat4::from_rotation_y(turn);
+            // The view bob moves the camera too: the sky must not see it.
+            let bob = Mat4::from_translation(Vec3::new(0.03, -0.05, 0.0));
+            let sky_view_proj = projection * bob * Mat4::from_rotation_y(turn);
             guide.track(&[], &[], DVec3::ZERO);
             let mut encoder = device.create_command_encoder(&Default::default());
             let frame = GuideFrame {
@@ -617,7 +619,13 @@ mod tests {
                 })
                 .collect()
         };
-        assert!(draw(0.0).iter().all(|t| *t == [0.0; 4]), "no last frame");
+        let first = draw(0.0);
+        assert!(first.iter().all(|t| t[3] == 1.0), "no last frame");
+        let still = draw(0.0);
+        assert!(
+            still.iter().flatten().all(|v| v.abs() < 1e-3),
+            "the same pose, bobbed: {still:?}"
+        );
         let turned = draw(0.1);
         let (now, then) = (projection * Mat4::from_rotation_y(0.1), projection);
         for (i, [x, y, z, w]) in turned.iter().copied().enumerate() {

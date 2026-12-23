@@ -6303,6 +6303,8 @@ impl Renderer {
     /// row the game ends, as running out of memory did before.
     fn frame_given_up(&mut self) {
         self.static_entity_pool.clear();
+        // Its last frame may be this one, never shown, and its target one that failed to be made.
+        self.motion_guide = None;
         self.given_up += 1;
         if self.given_up >= GIVEN_UP_LIMIT {
             panic!(

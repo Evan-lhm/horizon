@@ -1,5 +1,6 @@
 // The sky's motion in the motion guide (`motion_guide.rs`): where the world's depth is 0, the
-// top-left UV a view ray had last frame less the one it has now, w 1 behind last frame's view.
+// top-left UV a view ray had last frame less the one it has now, w 1 behind last frame's view
+// or without a last frame.
 
 struct Params {
     // This frame's sky clip space to its camera-relative space.
@@ -22,9 +23,11 @@ struct Params {
         discard;
     }
     let uv = at.xy / vec2<f32>(textureDimensions(depth));
-    // A point on the ray at the near plane; the sky is that ray's direction.
-    let near = params.inverse * vec4<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, 1.0, 1.0);
-    let clip = params.previous * vec4<f32>(near.xyz / near.w, 0.0);
+    // The ray's direction as `horizon_view_direction` forms it: the bob's translation cancels.
+    let far = params.inverse * vec4<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, 0.0, 1.0);
+    let depth_axis = params.inverse[2];
+    let ray = far.xyz * depth_axis.w - depth_axis.xyz * far.w;
+    let clip = params.previous * vec4<f32>(ray, 0.0);
     if clip.w <= 0.0 {
         return vec4<f32>(0.0, 0.0, 0.0, 1.0);
     }

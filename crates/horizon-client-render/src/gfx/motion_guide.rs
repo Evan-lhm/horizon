@@ -103,7 +103,8 @@ impl MotionGuide {
                     * f.view_proj,
                 sky,
             ),
-            None => (f.view_proj, f.sky_view_proj),
+            // Projects no ray: the sky has no last frame either (`w = 1`).
+            None => (f.view_proj, Mat4::ZERO),
         };
         self.previous = Some((f.view_proj, f.camera, f.sky_view_proj));
         // shortcut: a mod's world warp is not followed here (flat world), pass the

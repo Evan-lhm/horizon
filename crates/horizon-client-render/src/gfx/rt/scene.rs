@@ -145,11 +145,13 @@ impl Renderer {
         None
     }
 
-    /// Every section is gone (a new world, a new dimension): so are the pack's kept resources.
+    /// Every section is gone (a new world, a new dimension): so are the pack's kept resources
+    /// and the motion guide's last frame.
     pub(in crate::gfx) fn ray_clear(&mut self) {
         if let Some(pipeline) = &mut self.external {
             pipeline.world_cleared();
         }
+        self.motion_guide = None;
         if let Some(rt) = &mut self.ray_scene {
             rt.clear();
         }

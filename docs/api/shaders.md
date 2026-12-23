@@ -239,8 +239,7 @@ keeps drawing. What a pack works with:
   which in `primaries`, with that space's luminance weights in `luminance`, after `black_level`. `"bt2020"` passes
   the check, but the game doesn't serve it yet.
 - **`[motion]`** (no keys, needs `[[post]]`): every post pass gets `fn motion_at(texel: vec2<i32>) -> MotionData`, how
-  each pixel's surface moved since last frame, for temporal passes. The check takes it, but **the game doesn't draw
-  it yet** and refuses a pack that has it.
+  each pixel's surface moved since last frame, for temporal passes.
 - **`[material] coverage`**: `"engine"` (the default) or `"pack"`, whose alpha decides which points of terrain are
   drawn. Under `"engine"` solid and cutout terrain keep Horizon's alpha test on the texture's alpha and ignore the
   returned alpha, translucent terrain is cut on the texture's alpha too and takes the returned alpha as its opacity,
