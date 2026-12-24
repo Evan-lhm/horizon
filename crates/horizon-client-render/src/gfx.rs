@@ -10496,7 +10496,12 @@ impl Renderer {
             (self
                 .motion_guide
                 .get_or_insert_with(|| motion_guide::MotionGuide::new(device, atlas)))
-            .track(frame.entities, frame.entity_motion, frame.camera);
+            .track(
+                frame.entities,
+                frame.entity_motion,
+                frame.camera,
+                self.world_post.has_camera_cut(),
+            );
         }
         let hand_quads = (frame.hand.len() / 4) as u32;
         let additive_quads = (frame.additive.len() / 4) as u32 - self.entity_batch.moved_additive;

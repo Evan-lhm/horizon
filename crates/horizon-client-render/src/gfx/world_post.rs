@@ -267,6 +267,9 @@ pub struct Post {
     taa_frame: u32,
     /// The last TAA frame's unjittered `view_proj` and camera, `None` once a frame ran without it.
     taa_previous: Option<(DMat4, DVec3, Option<WorldWarp>)>,
+    /// Last frame's camera and how far it had moved, and whether this frame's has cut.
+    camera_step: Option<(DVec3, DVec3)>,
+    camera_cut: bool,
     taa_this_frame: TaaUniform,
     light_key: Option<LightKey>,
     /// Whether the previous upscaled frame was handled by an external native mod.
@@ -477,6 +480,8 @@ impl Post {
             taa_resources,
             taa_frame: 0,
             taa_previous: None,
+            camera_step: None,
+            camera_cut: false,
             taa_this_frame: bytemuck::Zeroable::zeroed(),
             light_key: None,
             external_was_active: Cell::new(false),
@@ -576,6 +581,9 @@ impl Post {
         camera: DVec3,
         warp: Option<WorldWarp>,
     ) -> Mat4 {
+        let step = self.camera_step.map_or(DVec3::ZERO, |(c, _)| camera - c);
+        self.camera_cut = self.camera_step.is_some_and(|(_, s)| camera_cut(s, step));
+        self.camera_step = Some((camera, step));
         self.taa_on = on && self.taa && self.taa_resources.is_some();
         self.motion = None;
         self.jitter_on = self.taa_on || pack;
@@ -603,9 +611,7 @@ impl Post {
         }
         let current = view_proj.as_dmat4();
         let warp = warp.filter(WorldWarp::is_valid);
-        let previous = self
-            .taa_previous
-            .filter(|&(_, c, _)| !camera_cut(c, camera));
+        let previous = self.taa_previous.filter(|_| !self.camera_cut);
         let (reproject, motion, reset) = match previous {
             Some((previous, previous_camera, previous_warp)) => (
                 reprojection(previous, previous_camera, current, camera),
@@ -1135,6 +1141,11 @@ impl Post {
         Some((res, frame, taa))
     }
 
+    /// Whether the camera has cut this frame (`camera_cut`), from `jitter` on.
+    pub(super) fn has_camera_cut(&self) -> bool {
+        self.camera_cut
+    }
+
     /// Whether this frame's upscaler reads per-pixel motion (a hooked `native_upscale`): the game
     /// then poses entities on the CPU and draws the motion guide and field.
     pub(super) fn upscaler_wants_motion(&self) -> bool {
@@ -1298,8 +1309,10 @@ fn halton(mut i: u32, base: u32) -> f32 {
 /// rockets moves under 2 blocks a frame even at 20 fps.
 pub(super) const CAMERA_CUT: f64 = 8.0;
 
-pub(super) fn camera_cut(previous: DVec3, camera: DVec3) -> bool {
-    previous.distance_squared(camera) > CAMERA_CUT * CAMERA_CUT
+/// Whether a camera that moved by `last` the frame before and by `step` this one has cut. A
+/// steady ride (a boat on blue ice at 8 fps) moves about as far each frame and keeps its history.
+fn camera_cut(last: DVec3, step: DVec3) -> bool {
+    step.length() > CAMERA_CUT && step.distance(last) > step.length() / 2.0
 }
 
 #[cfg(test)]
@@ -1581,7 +1594,8 @@ mod tests {
             post.jitter([32, 32], true, false, Mat4::IDENTITY, DVec3::ZERO, None);
             assert_eq!(post.taa_this_frame.jitter[2], reset, "{key:?}");
         }
-        // A camera cut (a teleport, a respawn) drops the history; walking keeps it.
+        // A camera cut (a teleport, a respawn) drops the history; walking keeps it, and so
+        // does a ride that gathers speed to 12 blocks a frame and stops.
         let key = LightKey::engine(false, [0.0; 4]);
         for (camera, reset) in [
             (1.0, 0.0),
@@ -1589,6 +1603,10 @@ mod tests {
             (2.0 + CAMERA_CUT + 0.1, 1.0),
             (1000.0, 1.0),
             (1001.0, 0.0),
+            (1007.0, 0.0),
+            (1019.0, 0.0),
+            (1031.0, 0.0),
+            (1031.0, 0.0),
         ] {
             post.baked_light(key);
             post.jitter(
@@ -1603,7 +1621,7 @@ mod tests {
         }
         // A frame given up wrote no history.
         post.drop_motion();
-        let camera = DVec3::new(1001.0, 0.0, 0.0);
+        let camera = DVec3::new(1031.0, 0.0, 0.0);
         post.jitter([32, 32], true, false, Mat4::IDENTITY, camera, None);
         assert_eq!(post.taa_this_frame.jitter[2], 1.0, "after a frame given up");
         eprintln!(
