@@ -170,10 +170,9 @@ impl ObjectMotion {
             };
             // Id 0 is never tracked: it has no last frame. One that jumped farther than a camera
             // cut (an enderman, an entity respawned with its id) has none either, unless it goes
-            // with the camera (a fast boat).
-            let near = |then: Vec3, now: Vec3| {
-                then.distance(now) <= crate::gfx::world_post::CAMERA_CUT as f32
-            };
+            // with a camera that moved that far (a fast boat).
+            let cut = crate::gfx::world_post::CAMERA_CUT as f32;
+            let near = |then: Vec3, now: Vec3| then.distance(now) <= cut;
             let then = self.tracked.remove(&id).filter(|then| {
                 then.len() == now.len()
                     && then
@@ -181,7 +180,7 @@ impl ObjectMotion {
                         .zip(now)
                         .all(|(a, b)| a.uv == b.uv && a.layer == b.layer)
                     && (near(Vec3::from(then[0].pos) + shift, now[0].pos.into())
-                        || near(then[0].pos.into(), now[0].pos.into()))
+                        || shift.length() > cut && near(then[0].pos.into(), now[0].pos.into()))
             });
             if then.is_some() || self.new_runs {
                 let new = if then.is_some() { 0 } else { NEW };
@@ -417,6 +416,9 @@ mod tests {
         // It carries the camera 12 blocks in one frame (a fast boat): it keeps its last frame.
         motion.track(&quad(29.0, 0.0), &[(0, 7)], DVec3::new(14.0, 0.0, 0.0));
         assert_eq!(motion.staged[0].previous, [17.0, 0.0, -5.0]);
+        // It jumps 9 blocks the way the camera walks 1: 8 from the camera, still a jump.
+        motion.track(&quad(37.0, 0.0), &[(0, 7)], DVec3::new(15.0, 0.0, 0.0));
+        assert!(motion.staged.is_empty());
     }
 
     use super::super::super::entity_batch::{SHADOW_OVERLAY, TRANSLUCENT_ITEM_OVERLAY};
