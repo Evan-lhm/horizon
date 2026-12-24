@@ -3,7 +3,8 @@
 //!
 //! Dispatched only when Horizon's TAA pass is active (not on the title screen, under `shaders/`
 //! packs, or under native packs with `engine_resolve = false`). Listeners must only record GPU
-//! work onto [`NativeUpscale::encoder`] and must not call `queue.submit` mid-frame.
+//! work onto [`NativeUpscale::encoder`], or hand over buffers of their own with
+//! [`NativeUpscale::insert`], and must not call `queue.submit` mid-frame.
 
 use std::sync::OnceLock;
 
