@@ -585,8 +585,6 @@ impl Post {
         camera: DVec3,
         warp: Option<WorldWarp>,
     ) -> Mat4 {
-        // A frame given up leaves its buffers behind.
-        drop(self.take_head());
         self.taa_on = on && self.taa && self.taa_resources.is_some();
         self.motion = None;
         self.jitter_on = self.taa_on || pack;
@@ -1165,7 +1163,9 @@ impl Post {
 
     /// A frame was given up: its motion target may be one that failed to be made, and what it
     /// wrote to the history (TAA's or a hooked upscaler's) never ran, so the next one starts again.
+    /// Its command buffers must not run with the next frame's either.
     pub(super) fn drop_motion(&mut self) {
+        drop(self.take_head());
         self.forget_history();
         self.motion = None;
         self.motion_field = None;
@@ -2010,5 +2010,10 @@ mod tests {
             .poll(wgpu::PollType::wait_indefinitely())
             .expect("polled");
         assert_eq!(*end.get_mapped_range(..).unwrap(), [1, 2, 3, 4]);
+        // A frame given up runs none of them.
+        let left = device.create_command_encoder(&Default::default()).finish();
+        post.head.lock().unwrap().push(left);
+        post.drop_motion();
+        assert!(post.take_head().is_empty());
     }
 }
