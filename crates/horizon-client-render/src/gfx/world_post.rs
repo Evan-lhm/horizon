@@ -110,6 +110,7 @@ struct ExternalUpscaler<'a> {
     depth_texture: &'a wgpu::Texture,
     color_format: wgpu::TextureFormat,
     listener: crate::render_slots::upscale::Draw,
+    head: &'a std::sync::Mutex<Vec<wgpu::CommandBuffer>>,
     handled: Cell<bool>,
     skip_sharpen: Cell<bool>,
 }
@@ -133,10 +134,15 @@ impl UpscalerBackend for ExternalUpscaler<'_> {
             .external
             .as_ref()
             .expect("external output allocated when hooked");
+        let mut head = self
+            .head
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut hook_frame = crate::render_slots::upscale::NativeUpscale::new(
             self.device,
             self.queue,
             encoder,
+            &mut head,
             self.color_texture,
             frame.color,
             self.depth_texture,
@@ -271,6 +277,8 @@ pub struct Post {
     light_key: Option<LightKey>,
     /// Whether the previous upscaled frame was handled by an external native mod.
     external_was_active: Cell<bool>,
+    /// What an external upscaler has run ahead of the rest of the frame (`NativeUpscale::insert`).
+    head: std::sync::Mutex<Vec<wgpu::CommandBuffer>>,
     /// This frame's per-pixel motion (`resolve_motion`), and the pass that writes it.
     motion: Option<wgpu::TextureView>,
     motion_field: Option<super::motion_field::MotionField>,
@@ -480,6 +488,7 @@ impl Post {
             taa_this_frame: bytemuck::Zeroable::zeroed(),
             light_key: None,
             external_was_active: Cell::new(false),
+            head: std::sync::Mutex::default(),
             motion: None,
             motion_field: None,
         }
@@ -576,6 +585,8 @@ impl Post {
         camera: DVec3,
         warp: Option<WorldWarp>,
     ) -> Mat4 {
+        // A frame given up leaves its buffers behind.
+        drop(self.take_head());
         self.taa_on = on && self.taa && self.taa_resources.is_some();
         self.motion = None;
         self.jitter_on = self.taa_on || pack;
@@ -1004,6 +1015,7 @@ impl Post {
                 depth_texture: &target.depth_texture,
                 color_format: self.format,
                 listener,
+                head: &self.head,
                 handled: Cell::new(false),
                 skip_sharpen: Cell::new(false),
             };
@@ -1018,6 +1030,16 @@ impl Post {
         }
         let shown = res.resolve(uploads, encoder, &frame, taa, timing);
         (shown, false, false)
+    }
+
+    /// The command buffers to submit ahead of the frame's encoder, in order.
+    pub(super) fn take_head(&self) -> Vec<wgpu::CommandBuffer> {
+        std::mem::take(
+            &mut *self
+                .head
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        )
     }
 
     /// Draw the scaled world onto `screen`, through an external upscaler or TAA when this frame's
@@ -1676,6 +1698,41 @@ mod tests {
         }
     }
 
+    /// The external upscaler's output, as `prepare` allocates it while a hook is installed.
+    fn add_external_output(device: &wgpu::Device, post: &mut Post) {
+        let external = {
+            let target = post.target.as_ref().unwrap();
+            let taa = target.taa.as_ref().unwrap();
+            let texture = device.create_texture(&wgpu::TextureDescriptor {
+                label: None,
+                size: wgpu::Extent3d {
+                    width: taa.size[0],
+                    height: taa.size[1],
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: HISTORY_FORMAT,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | wgpu::TextureUsages::TEXTURE_BINDING
+                    | wgpu::TextureUsages::STORAGE_BINDING
+                    | wgpu::TextureUsages::COPY_SRC
+                    | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
+                texture_binding_view_dimension: None,
+            });
+            let view = texture.create_view(&Default::default());
+            let show = post.bind(device, &view);
+            ExternalOutput {
+                texture,
+                view,
+                show,
+            }
+        };
+        post.target.as_mut().unwrap().taa.as_mut().unwrap().external = Some(external);
+    }
+
     #[test]
     fn unhooked_external_upscaler_allocates_nothing_and_handoff_resets_history() {
         let _gpu = crate::gfx::test_gpu::lock();
@@ -1702,37 +1759,7 @@ mod tests {
         // Exercise ExternalUpscaler via UpscalerBackend with a recording listener: the
         // dispatch must report the TAA target's true gamma encoding, and the listener's
         // handled/skip_sharpen choices must reach the caller.
-        let external = {
-            let target = post.target.as_ref().unwrap();
-            let taa = target.taa.as_ref().unwrap();
-            let texture = device.create_texture(&wgpu::TextureDescriptor {
-                label: None,
-                size: wgpu::Extent3d {
-                    width: taa.size[0],
-                    height: taa.size[1],
-                    depth_or_array_layers: 1,
-                },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: HISTORY_FORMAT,
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-                    | wgpu::TextureUsages::TEXTURE_BINDING
-                    | wgpu::TextureUsages::STORAGE_BINDING
-                    | wgpu::TextureUsages::COPY_SRC
-                    | wgpu::TextureUsages::COPY_DST,
-                view_formats: &[],
-                texture_binding_view_dimension: None,
-            });
-            let view = texture.create_view(&Default::default());
-            let show = post.bind(&device, &view);
-            ExternalOutput {
-                texture,
-                view,
-                show,
-            }
-        };
-        post.target.as_mut().unwrap().taa.as_mut().unwrap().external = Some(external);
+        add_external_output(&device, &mut post);
         EXTERNAL_SEEN_LINEAR_LIGHT.store(true, std::sync::atomic::Ordering::SeqCst);
         EXTERNAL_SEEN_RESET.store(false, std::sync::atomic::Ordering::SeqCst);
         EXTERNAL_SHOULD_HANDLE.store(true, std::sync::atomic::Ordering::SeqCst);
@@ -1903,5 +1930,85 @@ mod tests {
         post.external_was_active.set(true);
         post.forget_history();
         assert!(!post.external_was_active.get());
+    }
+
+    /// Mid and destination of the copy [`inserting_upscale_listener`] inserts.
+    static INSERTED: std::sync::OnceLock<(wgpu::Buffer, wgpu::Buffer)> = std::sync::OnceLock::new();
+
+    fn inserting_upscale_listener(frame: &mut crate::render_slots::upscale::NativeUpscale<'_>) {
+        let (from, to) = INSERTED.get().expect("set by the test");
+        let mut own = frame.device.create_command_encoder(&Default::default());
+        own.copy_buffer_to_buffer(from, 0, to, 0, 4);
+        frame.insert([own.finish()]);
+        frame.mark_handled();
+    }
+
+    #[test]
+    fn a_hooks_own_command_buffers_run_between_the_frame_s_before_and_after() {
+        use wgpu::BufferUsages as Usage;
+        let _gpu = crate::gfx::test_gpu::lock();
+        let Some((device, queue)) = test_device() else {
+            return;
+        };
+        let mut post = Post::new(&device, wgpu::TextureFormat::Rgba16Float);
+        if !post.supports_taa() {
+            return;
+        }
+        let buffer = |usage| {
+            device.create_buffer(&wgpu::BufferDescriptor {
+                label: None,
+                size: 4,
+                usage,
+                mapped_at_creation: false,
+            })
+        };
+        let copied = Usage::COPY_SRC | Usage::COPY_DST;
+        let (source, mid, inserted) = (buffer(copied), buffer(copied), buffer(copied));
+        let end = buffer(Usage::MAP_READ | Usage::COPY_DST);
+        queue.write_buffer(&source, 0, &[1, 2, 3, 4]);
+        INSERTED
+            .set((mid.clone(), inserted.clone()))
+            .expect("set once");
+
+        let window = [64, 36];
+        post.taa = true;
+        post.upscale = 2.0;
+        post.jitter(window, true, false, Mat4::IDENTITY, DVec3::ZERO, None);
+        let _ = post.prepare(&device, window, true, false);
+        add_external_output(&device, &mut post);
+        post.jitter(window, true, false, Mat4::IDENTITY, DVec3::ZERO, None);
+        let mut encoder = device.create_command_encoder(&Default::default());
+        // Before the hook: in the frame's own commands.
+        encoder.copy_buffer_to_buffer(&source, 0, &mid, 0, 4);
+        {
+            let (taa_res, frame, taa) = post.taa_frame().expect("TAA frame");
+            let target = post.target.as_ref().unwrap();
+            let mut uploads = crate::gfx::upload::Uploads::new(&device);
+            let (_, handled, _) = post.resolve_upscaler_with(
+                &device,
+                &queue,
+                &mut uploads,
+                &mut encoder,
+                target,
+                taa_res,
+                frame,
+                taa,
+                None,
+                Some(inserting_upscale_listener),
+            );
+            assert!(handled);
+            uploads.finish(&encoder);
+        }
+        // After it: in the encoder the hook left.
+        encoder.copy_buffer_to_buffer(&inserted, 0, &end, 0, 4);
+        let mut commands = post.take_head();
+        assert_eq!(commands.len(), 2, "the frame so far, then the hook's");
+        commands.push(encoder.finish());
+        queue.submit(commands);
+        end.map_async(wgpu::MapMode::Read, .., |mapped| mapped.expect("mapped"));
+        device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .expect("polled");
+        assert_eq!(*end.get_mapped_range(..).unwrap(), [1, 2, 3, 4]);
     }
 }
