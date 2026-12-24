@@ -3901,10 +3901,9 @@ api = \"0.2\"
         );
     }
 
-    /// OpenGL refuses `Rgba32Float` as a render attachment (GLES 3 semantics, absent
-    /// `EXT_color_buffer_float`) but always renders to the integer formats, so the surface
-    /// is an integer format, and `surface_at` gets the floats back from the stored bits.
-    /// The target TAA reads the last pass's picture from lives only while TAA resolves it.
+    /// While TAA resolves the chain, its last pass draws the picture TAA reads, of the render
+    /// size, and the tonemap reads what the resolve left, of the output's. Without TAA the
+    /// tonemap reads that pass's picture, and the target TAA read from goes.
     #[test]
     fn the_picture_to_resolve_goes_when_taa_turns_off() {
         let _gpu = crate::gfx::test_gpu::lock();
@@ -3912,23 +3911,66 @@ api = \"0.2\"
             return;
         };
         let manifest = "schema = 1\nid = \"t\"\nname = \"T\"\nversion = \"1\"\napi = \"0.2\"\n\
-            [frame]\nantialiasing = \"engine\"\n[[post]]\nfile = \"a.wgsl\"\n";
-        let a = "fn post(input: PostInput) -> vec4<f32> { return input.color; }";
-        let files = [(MANIFEST, manifest), ("a.wgsl", a)]
+            [frame]\nantialiasing = \"engine\"\n[[post]]\nfile = \"a.wgsl\"\n\
+            [tonemap]\nfile = \"t.wgsl\"\n";
+        let a = "fn post(input: PostInput) -> vec4<f32> { return vec4<f32>(1.0, 0.0, 0.0, 1.0); }";
+        let t = "fn tonemap(input: TonemapInput) -> vec3<f32> {\n    \
+            return textureLoad(previous, vec2<i32>(input.pixel), 0).rgb;\n}\n";
+        let files = [(MANIFEST, manifest), ("a.wgsl", a), ("t.wgsl", t)]
             .map(|(n, t)| (n.to_owned(), t.as_bytes().to_vec()))
             .into();
         let report = check(&Pack::from_files(files).unwrap()).unwrap();
-        let format = wgpu::TextureFormat::Rgba8Unorm;
+        let (passes, others): (Vec<_>, Vec<_>) =
+            (report.stages.into_iter()).partition(|s| s.kind != StageKind::Tonemap);
         let frame = sdr_frame(&device, &queue);
-        let (stages, manifest) = (report.stages, &report.manifest);
-        let mut post =
-            NativePost::new(&device, stages, manifest, &[], format, &frame, None).unwrap();
+        let mut post = NativePost::new(
+            &device,
+            passes,
+            &report.manifest,
+            &[],
+            INTERMEDIATE,
+            &frame,
+            others.first(),
+        )
+        .unwrap();
         let usage = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING;
-        let color = texture(&device, format, usage).create_view(&Default::default());
+        let color = texture(&device, wgpu::TextureFormat::Rgba8Unorm, usage)
+            .create_view(&Default::default());
         let depth = texture(&device, wgpu::TextureFormat::Depth32Float, usage)
             .create_view(&Default::default());
-        let size = [4, 4];
-        for taa in [None, Some(size), None] {
+        let (size, output) = ([4, 4], [8, 8]);
+        let screen = intermediate(&device, "screen", output);
+        // Which of red, green and blue are over a half in the last pixel of `view`.
+        let lit = |view: &wgpu::TextureView| {
+            let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+                label: None,
+                size: 8,
+                usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            let mut from = view.texture().as_image_copy();
+            from.origin.x = view.texture().width() - 1;
+            from.origin.y = view.texture().height() - 1;
+            let mut encoder = device.create_command_encoder(&Default::default());
+            encoder.copy_texture_to_buffer(
+                from,
+                wgpu::TexelCopyBufferInfo {
+                    buffer: &buffer,
+                    layout: Default::default(),
+                },
+                wgpu::Extent3d::default(),
+            );
+            queue.submit([encoder.finish()]);
+            buffer
+                .slice(..)
+                .map_async(wgpu::MapMode::Read, |r| r.unwrap());
+            device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+            let bytes = buffer.slice(..).get_mapped_range().unwrap();
+            // 0x3800 is a half as a half-float.
+            [0, 2, 4].map(|i| u16::from_le_bytes([bytes[i], bytes[i + 1]]) > 0x3800)
+        };
+        let (red, green) = ([true, false, false], [false, true, false]);
+        for taa in [Some(output), None] {
             post.set_taa(taa);
             let mut encoder = device.create_command_encoder(&Default::default());
             let world = (
@@ -3938,12 +3980,40 @@ api = \"0.2\"
                 &frame.albedo_view,
                 &frame.translucent_surface_view,
             );
-            post.run_chain(&device, &mut encoder, world, size, size, size, None, None);
+            post.run_chain(&device, &mut encoder, world, size, size, output, None, None);
             assert_eq!(post.display.pre.is_some(), taa.is_some());
-            assert_eq!(post.taa_source().is_some(), taa.is_some());
+            let source = post.taa_source();
+            assert_eq!(source.is_some(), taa.is_some());
+            if let Some((_, onto)) = &source {
+                // Stands in for TAA's resolve, in a colour the pass never draws.
+                encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: onto,
+                        resolve_target: None,
+                        depth_slice: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(wgpu::Color::GREEN),
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    ..Default::default()
+                });
+            }
+            post.run_display(&device, &mut encoder, &screen, None, None);
+            queue.submit([encoder.finish()]);
+            if let Some((drawn, onto)) = &source {
+                let of = |v: &wgpu::TextureView| [v.texture().width(), v.texture().height()];
+                assert_eq!((of(drawn), of(onto)), (size, output));
+                assert_eq!(lit(drawn), red, "the last pass draws what TAA reads");
+            }
+            let shown = if taa.is_some() { green } else { red };
+            assert_eq!(lit(&screen), shown, "the tonemap's picture, TAA {taa:?}");
         }
     }
 
+    /// OpenGL refuses `Rgba32Float` as a render attachment (GLES 3 semantics, absent
+    /// `EXT_color_buffer_float`) but always renders to the integer formats, so the surface
+    /// is an integer format, and `surface_at` gets the floats back from the stored bits.
     #[test]
     fn the_surface_is_an_integer_target_that_the_post_stage_reads_bit_exact() {
         let _gpu = crate::gfx::test_gpu::lock();
