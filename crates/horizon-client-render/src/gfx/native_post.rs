@@ -246,7 +246,12 @@ fn intermediate(device: &wgpu::Device, label: &str, size: [u32; 2]) -> wgpu::Tex
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format: INTERMEDIATE,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            // Under `[frame] antialiasing = "engine"`: COPY_DST for TAA's resolve onto the picture,
+            // COPY_SRC as the world's target has, for a hooked upscaler.
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                | wgpu::TextureUsages::TEXTURE_BINDING
+                | wgpu::TextureUsages::COPY_SRC
+                | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
             texture_binding_view_dimension: None,
         })
@@ -266,6 +271,9 @@ struct Display {
     /// reads `scene_color`).
     scene: Option<([u32; 2], wgpu::TextureView)>,
     picture: Option<([u32; 2], wgpu::TextureView)>,
+    /// Under `[frame] antialiasing = "engine"`, on a frame TAA resolves: what the last pass draws, at the
+    /// world's size, for TAA to read; its resolve becomes `picture`, then of TAA's size.
+    pre: Option<([u32; 2], wgpu::TextureView)>,
 }
 
 /// The world's colour, depth, surface, albedo and translucent surface views a set of bind groups
@@ -391,6 +399,10 @@ pub struct NativePost {
     display: Display,
     /// `tonemap_lets_taa_upscale` of its `[tonemap]`.
     upscalable: bool,
+    /// `[frame] antialiasing = "engine"`.
+    engine_antialiasing: bool,
+    /// This frame's TAA resolve of the picture and its size (`set_taa`), under `antialiasing = "engine"`.
+    taa: Option<[u32; 2]>,
 }
 
 /// The `frame` every stage of a pack reads (group 3, binding 0), written once a frame, and
@@ -1806,6 +1818,7 @@ impl NativePost {
             tonemap: pipeline,
             scene: None,
             picture: None,
+            pre: None,
         };
         let sampler = |label, filter| {
             device.create_sampler(&wgpu::SamplerDescriptor {
@@ -1847,6 +1860,8 @@ impl NativePost {
             format,
             display,
             upscalable: tonemap_lets_taa_upscale(tonemap),
+            engine_antialiasing: manifest.engine_antialiasing,
+            taa: None,
         })
     }
 
@@ -1861,6 +1876,24 @@ impl NativePost {
             self.motion = motion.cloned();
             self.groups = None;
         }
+    }
+
+    /// Whether TAA resolves its chain's picture (`Capabilities::chain_resolve`).
+    pub fn resolves_chain(&self) -> bool {
+        self.engine_antialiasing && self.chain()
+    }
+
+    /// Whether TAA resolves this frame's picture, at `size`; before `run_chain`.
+    pub(super) fn set_taa(&mut self, taa: Option<[u32; 2]>) {
+        self.taa = taa.filter(|_| self.resolves_chain());
+    }
+
+    /// After a `run_chain` that TAA resolves (`set_taa`): what its last pass drew, and the
+    /// picture TAA's resolve goes onto.
+    pub(super) fn taa_source(&self) -> Option<(wgpu::TextureView, wgpu::TextureView)> {
+        self.taa?;
+        let (pre, picture) = (self.display.pre.as_ref()?, self.display.picture.as_ref()?);
+        Some((pre.1.clone(), picture.1.clone()))
     }
 
     /// Whether the pack has a `[tonemap]` of its own, which replaces Horizon's tone curve.
@@ -1935,7 +1968,8 @@ impl NativePost {
             self.make(device, world, size, display, window, scene)
         });
         if made.is_none() {
-            (self.display.scene, self.display.picture) = (None, None);
+            let d = &mut self.display;
+            (d.scene, d.picture, d.pre) = (None, None, None);
             (self.named, self.targets, self.groups) = (None, None, None);
         }
     }
@@ -1966,12 +2000,20 @@ impl NativePost {
             ));
             self.groups = None;
         }
-        if chain && d.picture.as_ref().is_none_or(|p| p.0 != window) {
+        // Where TAA resolves the picture, it is of TAA's size and the last pass draws `pre`.
+        let picture_size = self.taa.unwrap_or(window);
+        if chain && d.picture.as_ref().is_none_or(|p| p.0 != picture_size) {
             d.picture = Some((
-                window,
-                intermediate(device, "Shader API 0.2 picture", window),
+                picture_size,
+                intermediate(device, "Shader API 0.2 picture", picture_size),
             ));
             self.groups = None;
+        }
+        if self.taa.is_some() && d.pre.as_ref().is_none_or(|p| p.0 != size) {
+            d.pre = Some((
+                size,
+                intermediate(device, "Shader API 0.2 picture to resolve", size),
+            ));
         }
         if !self.scales.is_empty() && self.named.as_ref().is_none_or(|n| n.0 != size) {
             let views = self
@@ -2279,11 +2321,12 @@ impl NativePost {
             let traced = computes.map(|t| t.computes.as_slice());
             let timed = timing.as_deref_mut();
             kept::dispatch(&self.kept, encoder, (passes, traced), i, size, timed);
+            let pre = d.pre.as_ref().filter(|_| self.taa.is_some());
             let view = match (self.plan[i].writes, &self.targets, &self.named, &d.picture) {
                 (Writes::Chain(slot), Some((_, t)), _, _) => &t[slot],
                 (Writes::Target(j), _, Some((_, n)), _) => &n[j],
                 (Writes::Kept(r), ..) => kept::output(&self.kept, r),
-                (Writes::Picture, _, _, Some((_, picture))) => picture,
+                (Writes::Picture, _, _, Some((_, picture))) => pre.map_or(picture, |p| &p.1),
                 _ => unreachable!("`prepare` makes each pass's target"),
             };
             let attachments = [Some(wgpu::RenderPassColorAttachment {

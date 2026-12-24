@@ -56,7 +56,7 @@ fn no_pack_hdr_gain(layered: bool, pack: bool, world: bool) -> bool {
 /// (`shaders_pack`), and under a native one only where the renderer resolves its world
 /// (`Capabilities::engine_resolve`: no post chain, a frame of gamma light).
 fn taa_allowed(title: bool, shaders_pack: bool, executor: Option<external::Capabilities>) -> bool {
-    !title && !shaders_pack && executor.is_none_or(|c| c.engine_resolve)
+    !title && !shaders_pack && executor.is_none_or(|c| c.engine_resolve || c.chain_resolve)
 }
 
 /// Engine TAA and frame generation reproject the world with its depth, which the hand
@@ -13844,18 +13844,15 @@ impl Renderer {
         } else if let Some((color, depth)) = &scaled
             && native_post
             && fg_frames.is_none() // frame generation's branch runs the chain itself
-            && let Some(native) = &mut self.external
+            && self.external.is_some()
         {
-            native.run_post(external::WorldPost {
-                device: &self.device,
-                encoder: &mut encoder,
-                world: (color, depth),
-                size: self.world_post.size().unwrap_or([1, 1]),
-                display: self.world_post.resolved_size().unwrap_or([1, 1]),
-                window: [target_texture.width(), target_texture.height()],
-                scene: self.ray_scene.as_ref().map(|s| (s, frame.camera)),
-                motion: motion_view.as_ref(),
-            });
+            self.run_native_post(
+                &mut encoder,
+                (color, depth),
+                [target_texture.width(), target_texture.height()],
+                frame.camera,
+                motion_view.as_ref(),
+            );
             // The engine's resolve of the pack's world goes here, between its chain and its
             // output (#16126), where no chain draws the picture: the player's TAA, whose
             // history the output reads straight, or FXAA onto a target of the world's size.
@@ -13888,6 +13885,7 @@ impl Renderer {
                 );
                 Some(fxaa)
             });
+            let native = self.external.as_mut().expect("checked above");
             native.run_output(external::WorldOutput {
                 device: &self.device,
                 encoder: &mut encoder,
@@ -13899,17 +13897,14 @@ impl Renderer {
             // one) is skipped for it. A native pack's post chain runs here as without
             // frame generation, and its output is composed by draw_generated: onto the
             // readback stand-in at the frame's format, finished onto the real frame.
-            if native_post && let Some(native) = self.external.as_mut() {
-                native.run_post(external::WorldPost {
-                    device: &self.device,
-                    encoder: &mut encoder,
-                    world: (color, depth),
-                    size: self.world_post.size().unwrap_or([1, 1]),
-                    display: self.world_post.resolved_size().unwrap_or([1, 1]),
-                    window: [target_texture.width(), target_texture.height()],
-                    scene: self.ray_scene.as_ref().map(|s| (s, frame.camera)),
-                    motion: motion_view.as_ref(),
-                });
+            if native_post {
+                self.run_native_post(
+                    &mut encoder,
+                    (color, depth),
+                    [target_texture.width(), target_texture.height()],
+                    frame.camera,
+                    motion_view.as_ref(),
+                );
             }
             let camera = frame_gen::Camera {
                 jittered,
