@@ -85,8 +85,7 @@ override sharpness: f32 = 0.85;
 // neighbourhood so that what moved or appeared does not ghost.
 struct Taa {
     reproject: mat4x4<f32>,
-    // xy: this frame's jitter in clip space; z: 1 when the history is unusable; w: 1 when
-    // the picture is linear light (a pack's), 0 for the 2.2-encoded world.
+    // xy: this frame's jitter in clip space; z: 1 when the history is unusable.
     jitter: vec4<f32>,
     // The camera motion through a world warp (gfx/world_warp.rs `WarpedMotion`), when either
     // frame is bent: `reproject` is a flat world's.
@@ -143,20 +142,25 @@ fn from_ycocg(c: vec3<f32>) -> vec3<f32> {
     return max(vec3(c.x + c.y - c.z, c.x + c.z, c.x - c.y - c.z), vec3(0.0));
 }
 
+// The picture is a pack's linear light (`Post::set_taa_source`), not the 2.2-encoded world: a
+// pipeline of its own, so the world's TAA does none of its work.
+override linear_light: bool = false;
+
 // Linear light is blended by its tone-mapped weight, or one very bright sample would outweigh
 // every other in the mean, the box and the blend. The 2.2-encoded world is left as it is.
 fn weigh(c: vec3<f32>) -> vec3<f32> {
-    if taa.jitter.w == 0.0 {
+    if !linear_light {
         return c;
     }
-    // A pack's half floats may overflow to infinity, which the history would keep.
-    let light = min(c, vec3(65504.0));
+    // A pack's floats may be negative, NaN (no comparison holds) or infinite, which the
+    // history would keep: black, as the tonemap takes the first, and a half float's largest.
+    let light = select(vec3(0.0), min(c, vec3(65504.0)), c > vec3(0.0));
     return light / (1.0 + max(light.r, max(light.g, light.b)));
 }
 
 // `weigh`'s inverse; a half float's largest value bounds it.
 fn unweigh(c: vec3<f32>) -> vec3<f32> {
-    if taa.jitter.w == 0.0 {
+    if !linear_light {
         return c;
     }
     return c / max(1.0 - max(c.r, max(c.g, c.b)), 1.0 / 65505.0);
@@ -203,7 +207,9 @@ fn clip_box(c: vec3<f32>, lo: vec3<f32>, hi: vec3<f32>) -> vec3<f32> {
         for (var x = -1; x <= 1; x++) {
             let q = clamp(p + vec2(x, y), vec2(0), last);
             let light = weigh(textureLoad(world, q, 0).rgb);
-            brightest = max(brightest, max(light.r, max(light.g, light.b)));
+            if linear_light {
+                brightest = max(brightest, max(light.r, max(light.g, light.b)));
+            }
             let c = to_ycocg(light);
             lo = min(lo, c);
             hi = max(hi, c);
@@ -228,7 +234,7 @@ fn clip_box(c: vec3<f32>, lo: vec3<f32>, hi: vec3<f32>) -> vec3<f32> {
     let sigma = sqrt(max(m2 / 9.0 - mean * mean, vec3(0.0)));
     let wide = mix(1.25, 0.75, moving) * sigma;
     var past = from_ycocg(clip_box(to_ycocg(weigh(sample_history(uv))), max(lo, mean - wide), min(hi, mean + wide)));
-    if taa.jitter.w > 0.0 {
+    if linear_light {
         // A corner of the YCoCg box can be brighter than any of its colours, which `unweigh` blows up.
         past = min(past, vec3(brightest));
     }

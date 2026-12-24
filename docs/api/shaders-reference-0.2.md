@@ -118,8 +118,15 @@ and the whole chain draw at the `upscaling` ratio's share of the scaled window, 
 native mod hooked, rebuilds its picture at the scaled window's size before the `[tonemap]` reads it as `previous`. Its
 input is the chain's linear light, blended by a tone-mapped weight. Upscaled, the picture is not sharpened. With
 `taa` off the last pass draws the picture at the window's size, as without the key. So neither that pass nor a
-`[tonemap]` that reads `previous` may assume its size: work in `input.uv` or `input.color`. Without the key (the default) the engine
-anti-aliases nothing under a chain, for a pack that does it itself. The design's `"spatial"` and `"temporal"`
+`[tonemap]` that reads `previous` may assume its size: work in `input.uv` or `input.color`.
+
+A pack with the key must not move the picture in a `[[post]]` pass (lens distortion, a wobble, a screen shake, a zoom):
+TAA and a mod's upscaler find each pixel's last place from the world's depth and motion, which stay where the world
+drew them. Such an effect goes in the `[tonemap]`, which runs after the resolve. Negative and NaN colours reach TAA as
+black.
+
+Without the key the engine anti-aliases nothing under a chain, for a pack that does it itself. That is the default in
+0.2; the next API version's is `"engine"`. The design's `"spatial"` and `"temporal"`
 (docs/design/shader-api-frame.md) are not read yet.
 
 A stage is a function your WGSL defines, with the signature below; Horizon puts the prelude (these structs, the

@@ -572,6 +572,9 @@ impl super::Renderer {
                 picture.texture(),
                 self.own_timing.as_mut(),
             );
+        } else if taa.is_some() {
+            // No video memory for the pack's targets: the history skips this frame, so it starts again.
+            self.world_post.forget_history();
         }
     }
 

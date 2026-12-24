@@ -11,7 +11,9 @@ use std::sync::OnceLock;
 /// Per-frame inputs and output target handed to an external upscaler mod (`native_upscale`).
 ///
 /// Under a pack with `[frame] antialiasing = "engine"`, `color` is the picture its last post pass
-/// drew: linear light (`linear_light == true`, `Rgba16Float`), as `output` must be. Otherwise
+/// drew: linear light (`linear_light == true`, `Rgba16Float`), as `output` must be. It is what the
+/// pack wrote, so a pixel may be negative, NaN or infinite; and it lines up with `depth` and the
+/// motion, since such a pack's post passes must not move the picture. Otherwise
 /// Horizon's TAA world target is gamma 2.2-encoded (`linear_light == false`), with `1.0` at
 /// paper white and HDR highlights above `1.0` preserved when `color_format == Rgba16Float`
 /// (`docs/hdr-passes.md` Rules 3 & 4). Pre-exposure is `exposure` (`1.0` baseline).

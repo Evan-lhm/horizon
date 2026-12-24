@@ -110,6 +110,9 @@ struct TaaUniform {
 struct TaaResources {
     layout: wgpu::BindGroupLayout,
     pipeline: wgpu::RenderPipeline,
+    /// `pipeline` for a pack's linear light, made with its first picture (`set_taa_source`).
+    linear: Option<wgpu::RenderPipeline>,
+    pipeline_layout: wgpu::PipelineLayout,
     uniform: wgpu::Buffer,
 }
 
@@ -253,7 +256,7 @@ impl UpscalerBackend for TaaResources {
                 frame.jitter_clip[0],
                 frame.jitter_clip[1],
                 if frame.reset { 1.0 } else { 0.0 },
-                if frame.linear { 1.0 } else { 0.0 },
+                0.0,
             ],
             motion: frame.motion,
         };
@@ -273,7 +276,11 @@ impl UpscalerBackend for TaaResources {
             color_attachments: &attachments,
             ..Default::default()
         });
-        pass.set_pipeline(&self.pipeline);
+        pass.set_pipeline(if frame.linear {
+            self.linear.as_ref().expect("made by set_taa_source")
+        } else {
+            &self.pipeline
+        });
         let group = taa.source.as_ref().map_or(&taa.resolve[i], |(_, g)| &g[i]);
         pass.set_bind_group(0, group, &[]);
         pass.draw(0..3, 0..1);
@@ -459,31 +466,7 @@ impl Post {
                 });
             let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
             let internal = device.push_error_scope(wgpu::ErrorFilter::Internal);
-            let taa_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some("Horizon TAA"),
-                layout: Some(&taa_pipeline_layout),
-                vertex: wgpu::VertexState {
-                    module: &shader,
-                    entry_point: Some("vs_post"),
-                    compilation_options: Default::default(),
-                    buffers: &[],
-                },
-                primitive: Default::default(),
-                depth_stencil: None,
-                multisample: Default::default(),
-                fragment: Some(wgpu::FragmentState {
-                    module: &shader,
-                    entry_point: Some("fs_taa"),
-                    compilation_options: Default::default(),
-                    targets: &[Some(wgpu::ColorTargetState {
-                        format: HISTORY_FORMAT,
-                        blend: None,
-                        write_mask: wgpu::ColorWrites::ALL,
-                    })],
-                }),
-                multiview_mask: None,
-                cache: None,
-            });
+            let taa_pipeline = taa_pipeline(device, &shader, &taa_pipeline_layout, false);
             let internal = pollster::block_on(internal.pop());
             match internal.or(pollster::block_on(validation.pop())) {
                 None => {
@@ -496,6 +479,8 @@ impl Post {
                     Some(TaaResources {
                         layout: taa_layout,
                         pipeline: taa_pipeline,
+                        linear: None,
+                        pipeline_layout: taa_pipeline_layout,
                         uniform,
                     })
                 }
@@ -1146,12 +1131,16 @@ impl Post {
     /// pass, drawn at the world's size (`[frame] antialiasing = "engine"`). Kept until the
     /// history is forgotten or the world's target is made again, which read the world.
     pub(super) fn set_taa_source(&mut self, device: &wgpu::Device, source: &wgpu::TextureView) {
-        let (Some(target), Some(res)) = (self.target.as_mut(), self.taa_resources.as_ref()) else {
+        let (Some(target), Some(res)) = (self.target.as_mut(), self.taa_resources.as_mut()) else {
             return;
         };
         let Some(taa) = target.taa.as_mut() else {
             return;
         };
+        if res.linear.is_none() {
+            let layout = &res.pipeline_layout;
+            res.linear = Some(taa_pipeline(device, &self.shader, layout, true));
+        }
         if taa.source.as_ref().is_none_or(|(s, _)| s != source) {
             let (sampler, depth) = (&self.sampler, &target.depth);
             let groups = taa_groups(device, res, sampler, source, &taa.history, depth);
@@ -1341,6 +1330,44 @@ impl Post {
         pass.set_bind_group(0, group, &[]);
         pass.draw(0..3, 0..1);
     }
+}
+
+/// `fs_taa` for the 2.2-encoded world, or for a pack's linear light (its override).
+fn taa_pipeline(
+    device: &wgpu::Device,
+    shader: &wgpu::ShaderModule,
+    layout: &wgpu::PipelineLayout,
+    linear: bool,
+) -> wgpu::RenderPipeline {
+    let constants = [("linear_light", f64::from(u8::from(linear)))];
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("Horizon TAA"),
+        layout: Some(layout),
+        vertex: wgpu::VertexState {
+            module: shader,
+            entry_point: Some("vs_post"),
+            compilation_options: Default::default(),
+            buffers: &[],
+        },
+        primitive: Default::default(),
+        depth_stencil: None,
+        multisample: Default::default(),
+        fragment: Some(wgpu::FragmentState {
+            module: shader,
+            entry_point: Some("fs_taa"),
+            compilation_options: wgpu::PipelineCompilationOptions {
+                constants: &constants,
+                ..Default::default()
+            },
+            targets: &[Some(wgpu::ColorTargetState {
+                format: HISTORY_FORMAT,
+                blend: None,
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+        }),
+        multiview_mask: None,
+        cache: None,
+    })
 }
 
 /// `fs_sharpen` at `sharpness` (its override), drawing onto `format`.
@@ -2212,6 +2239,74 @@ mod tests {
         post.forget_history();
         post.jitter(window, true, false, Mat4::IDENTITY, DVec3::ZERO, None);
         assert!(!post.taa_frame().unwrap().1.linear, "the world again");
+    }
+
+    /// A moving HDR picture under `[frame] antialiasing = "engine"`: the camera pans past a lamp
+    /// and a patch a post pass left negative or NaN. From the reset frame on the patch is
+    /// black, the lamp bright, and neither leaves a trail.
+    #[test]
+    fn a_chain_s_moving_hdr_picture_leaves_no_trail_and_nothing_out_of_range() {
+        let _gpu = crate::gfx::test_gpu::lock();
+        let Some((device, queue)) = test_device() else {
+            return;
+        };
+        let mut post = Post::new(&device, wgpu::TextureFormat::Rgba16Float);
+        if !post.supports_taa() {
+            return;
+        }
+        post.taa = true;
+        post.upscale = 2.0;
+        let window = [32, 16];
+        let onto = picture(&device, &queue, window, |_, _| 0.0);
+        const PATCH: std::ops::Range<u32> = 7..12;
+        const LAMP: u32 = 17;
+        for pan in 0..7 {
+            // One rendered pixel to the right a frame.
+            let source = picture(&device, &queue, [16, 8], |x, y| match x + pan {
+                at if PATCH.contains(&at) => [-1.0, -2.0, -1000.0, f32::NAN][(y % 4) as usize],
+                LAMP => 1000.0,
+                _ => 0.25,
+            });
+            let view = Mat4::from_translation(glam::Vec3::X * (pan as f32 * -2.0 / 16.0));
+            post.jitter(window, true, false, view, DVec3::ZERO, None);
+            let _ = post.prepare(&device, window, true, false);
+            post.set_taa_source(&device, &source);
+            let mut encoder = device.create_command_encoder(&Default::default());
+            let mut uploads = crate::gfx::upload::Uploads::new(&device);
+            let gpu = (&device, &queue);
+            assert!(post.resolve_taa_onto_with(
+                gpu,
+                &mut uploads,
+                &mut encoder,
+                onto.texture(),
+                None,
+                None
+            ));
+            uploads.finish(&encoder);
+            queue.submit([encoder.finish()]);
+            let shown = reds(&device, &queue, onto.texture());
+            // Half floats, and the tone curve's way there and back, round.
+            assert!(
+                shown.iter().all(|r| (0.0..=1010.0).contains(r)),
+                "frame {pan}: {shown:?}"
+            );
+            for (i, r) in shown.iter().enumerate() {
+                // Where the pixel is in the world. A pixel reads the 3x3 round a sample at most
+                // one rendered pixel off, so past 2.5 from an edge only its own side shows.
+                let at = (i as u32 % 32) as f32 * 0.5 + 0.25 + pan as f32;
+                let (start, end) = (PATCH.start as f32, PATCH.end as f32);
+                let lamp = (at - (LAMP as f32 + 0.5)).abs();
+                let wall = at < start - 2.5 || at > end + 2.5;
+                if at > start + 2.2 && at < end - 2.2 {
+                    assert_eq!(*r, 0.0, "frame {pan}, the patch at {at}");
+                } else if wall && lamp > 3.0 {
+                    assert!((r - 0.25).abs() < 0.001, "frame {pan}, {r} at {at}");
+                }
+            }
+            // On screen from the third frame on.
+            let peak = shown.iter().copied().fold(0.0, f32::max);
+            assert!(pan < 3 || peak > 1.0, "frame {pan}: the lamp shows {peak}");
+        }
     }
 
     #[test]

@@ -2009,7 +2009,9 @@ impl NativePost {
             ));
             self.groups = None;
         }
-        if self.taa.is_some() && d.pre.as_ref().is_none_or(|p| p.0 != size) {
+        if self.taa.is_none() {
+            d.pre = None;
+        } else if d.pre.as_ref().is_none_or(|p| p.0 != size) {
             d.pre = Some((
                 size,
                 intermediate(device, "Shader API 0.2 picture to resolve", size),
@@ -3902,6 +3904,46 @@ api = \"0.2\"
     /// OpenGL refuses `Rgba32Float` as a render attachment (GLES 3 semantics, absent
     /// `EXT_color_buffer_float`) but always renders to the integer formats, so the surface
     /// is an integer format, and `surface_at` gets the floats back from the stored bits.
+    /// The target TAA reads the last pass's picture from lives only while TAA resolves it.
+    #[test]
+    fn the_picture_to_resolve_goes_when_taa_turns_off() {
+        let _gpu = crate::gfx::test_gpu::lock();
+        let Some((device, queue)) = device(true) else {
+            return;
+        };
+        let manifest = "schema = 1\nid = \"t\"\nname = \"T\"\nversion = \"1\"\napi = \"0.2\"\n\
+            [frame]\nantialiasing = \"engine\"\n[[post]]\nfile = \"a.wgsl\"\n";
+        let a = "fn post(input: PostInput) -> vec4<f32> { return input.color; }";
+        let files = [(MANIFEST, manifest), ("a.wgsl", a)]
+            .map(|(n, t)| (n.to_owned(), t.as_bytes().to_vec()))
+            .into();
+        let report = check(&Pack::from_files(files).unwrap()).unwrap();
+        let format = wgpu::TextureFormat::Rgba8Unorm;
+        let frame = sdr_frame(&device, &queue);
+        let (stages, manifest) = (report.stages, &report.manifest);
+        let mut post =
+            NativePost::new(&device, stages, manifest, &[], format, &frame, None).unwrap();
+        let usage = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING;
+        let color = texture(&device, format, usage).create_view(&Default::default());
+        let depth = texture(&device, wgpu::TextureFormat::Depth32Float, usage)
+            .create_view(&Default::default());
+        let size = [4, 4];
+        for taa in [None, Some(size), None] {
+            post.set_taa(taa);
+            let mut encoder = device.create_command_encoder(&Default::default());
+            let world = (
+                &color,
+                &depth,
+                &frame.surface_view,
+                &frame.albedo_view,
+                &frame.translucent_surface_view,
+            );
+            post.run_chain(&device, &mut encoder, world, size, size, size, None, None);
+            assert_eq!(post.display.pre.is_some(), taa.is_some());
+            assert_eq!(post.taa_source().is_some(), taa.is_some());
+        }
+    }
+
     #[test]
     fn the_surface_is_an_integer_target_that_the_post_stage_reads_bit_exact() {
         let _gpu = crate::gfx::test_gpu::lock();
